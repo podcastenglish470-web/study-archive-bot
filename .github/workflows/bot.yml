@@ -22,32 +22,6 @@ jobs:
 
       - name: Run bot briefly
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          GEMINI_API_KEY: ${{ name: Run Study Archive Bot
-
-on:
-  workflow_dispatch:
-  schedule:
-    - cron: '*/5 * * * *'
-
-jobs:
-  run-bot:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Run bot briefly
-        env:
-          TELEGRAM_TOKEN: ${{ 9104884075:AAE-_uG9AgedAuPZXJmCyfCephDvnbapTNM }}
-          GEMINI_API_KEY: ${{ AQ.Ab8RN6IbwIYEEqEEJ98y0-1chYJOQt6crq3GVGm5Milc-3pAjw }}
-        run: timeout 270 python3 study_bot.py || true}}
+          TELEGRAM_TOKEN: "9104884075:AAE-_uG9AgedAuPZXJmCyfCephDvnbapTNM"
+          GEMINI_API_KEY: "AQ.Ab8RN6IbwIYEEqEEJ98y0-1chYJOQt6crq3GVGm5Milc-3pAjw"
         run: timeout 270 python3 study_bot.py || true
