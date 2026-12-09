@@ -1,27 +1,54 @@
-name: Run Study Archive Bot
+name: Study Archive Bot
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: "*/10 * * * *"
+
+concurrency:
+  group: study-archive-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 55
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyTelegramBotAPI google-genai
 
-      - name: Run bot briefly
+      - name: Run Study Archive Bot
         env:
-          TELEGRAM_TOKEN: "9104884075:AAE-_uG9AgedAuPZXJmCyfCephDvnbapTNM"
-          GEMINI_API_KEY: "AQ.Ab8RN6IbwIYEEqEEJ98y0-1chYJOQt6crq3GVGm5Milc-3pAjw"
-        run: timeout 270 python3 study_bot.py || true
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          timeout -s INT 50m python study_bot.py || true
+
+      - name: Commit and push archive updates
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          if [ -f study_archive.json ]; then
+            git add study_archive.json
+          fi
+          if ! git diff --staged --quiet; then
+            git commit -m "Update study_archive.json [skip ci]"
+            git push origin main
+          fi
