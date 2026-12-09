@@ -1,14 +1,15 @@
 import json
 import os
 import re
+import time
 import telebot
 from google import genai
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN") or os.environ.get("BOT_TOKEN")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 
 if not TELEGRAM_TOKEN or not GEMINI_API_KEY:
-    raise ValueError("Missing TELEGRAM_TOKEN or GEMINI_API_KEY environment variables.")
+    raise ValueError("Missing TELEGRAM_TOKEN (or BOT_TOKEN) or GEMINI_API_KEY environment variables.")
 
 bot = telebot.TeleBot(TELEGRAM_TOKEN)
 client = genai.Client(api_key=GEMINI_API_KEY)
@@ -28,8 +29,10 @@ def load_archive() -> list:
 
 
 def save_archive(data: list) -> None:
-    with open(ARCHIVE_FILE, "w", encoding="utf-8") as f:
+    tmp_file = f"{ARCHIVE_FILE}.tmp"
+    with open(tmp_file, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_file, ARCHIVE_FILE)
 
 
 def extract_json_object(text: str) -> dict:
@@ -40,12 +43,17 @@ def extract_json_object(text: str) -> dict:
     return json.loads(cleaned)
 
 
+def sanitize_tag(tag: str) -> str:
+    cleaned = re.sub(r"[^\w\u0600-\u06FF]+", "_", str(tag).strip().lower())
+    return cleaned.strip("_")
+
+
 def analyze_study_item(content_text: str, item_type: str, file_name: str = "") -> dict:
     prompt = f"""
 You are a study archive assistant. Analyze the following study item and return ONLY a valid JSON object with these exact keys:
 - "title": short clear title in Arabic or English matching the content (max 8 words)
-- "subject": main subject or topic tag (e.g., Anatomy, Histology, English, Research, General)
-- "tags": list of 2 to 5 short keyword tags (lowercase strings)
+- "subject": main subject or topic tag (e.g., Anatomy, Histology, Physiology, Biochemistry, English, Research, General)
+- "tags": list of 2 to 5 short keyword tags (lowercase strings without spaces)
 - "summary": concise 1-2 sentence summary of what this item is about
 
 Item Type: {item_type}
@@ -53,24 +61,26 @@ File Name: {file_name or "None"}
 Content:
 {content_text[:3000]}
 """
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-    )
-    raw_text = (response.text or "").strip()
     try:
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+        )
+        raw_text = (response.text or "").strip()
         parsed = extract_json_object(raw_text)
         title = str(parsed.get("title") or file_name or "مادة دراسية").strip()
         subject = str(parsed.get("subject") or "General").strip()
         tags = parsed.get("tags")
         if not isinstance(tags, list) or not tags:
             tags = [subject.lower()]
-        tags = [str(t).strip().lower() for t in tags if str(t).strip()][:5]
-        summary = str(parsed.get("summary") or "").strip()
+        clean_tags = [sanitize_tag(t) for t in tags if sanitize_tag(t)][:5]
+        if not clean_tags:
+            clean_tags = ["study", item_type.lower().replace(" ", "_")]
+        summary = str(parsed.get("summary") or "تم حفظ العنصر في الأرشيف الدراسي.").strip()
         return {
             "title": title,
             "subject": subject,
-            "tags": tags,
+            "tags": clean_tags,
             "summary": summary,
         }
     except Exception:
@@ -78,7 +88,7 @@ Content:
         return {
             "title": fallback_title,
             "subject": "General",
-            "tags": ["study", item_type.lower()],
+            "tags": ["study", item_type.lower().replace(" ", "_")],
             "summary": "تم حفظ العنصر في الأرشيف الدراسي.",
         }
 
@@ -118,6 +128,13 @@ def search_archive(chat_id: int, query: str) -> list:
     return matches
 
 
+def safe_reply(message, text: str) -> None:
+    try:
+        bot.reply_to(message, text, parse_mode="Markdown")
+    except Exception:
+        bot.reply_to(message, text)
+
+
 @bot.message_handler(commands=["start", "help"])
 def handle_start(message):
     help_text = (
@@ -127,7 +144,7 @@ def handle_start(message):
         "• اكتب `/recent` لعرض أحدث المواد المحفوظة.\n"
         "• اكتب `/tags` لعرض المواد والتصنيفات المتاحة."
     )
-    bot.reply_to(message, help_text)
+    safe_reply(message, help_text)
 
 
 @bot.message_handler(commands=["recent"])
@@ -137,15 +154,15 @@ def handle_recent(message):
         bot.reply_to(message, "الأرشيف فاضي حالياً. ابعت أي ملف أو رابط أو نص عشان أبدأ أحفظه.")
         return
 
-    lines = ["🕒 **أحدث المواد المحفوظة:**\n"]
+    lines = ["🕒 *أحدث المواد المحفوظة:*\n"]
     for item in reversed(items):
-        tags_str = ", ".join(f"#{t}" for t in item.get("tags", []))
+        tags_str = " ".join(f"#{t}" for t in item.get("tags", []))
         lines.append(
-            f"• *[{item['id']}]* {item.get('title')} — _{item.get('subject')}_\n"
+            f"• *[{item['id']}]* {item.get('title')} — {item.get('subject')}\n"
             f"  {tags_str}\n"
             f"  {item.get('summary', '')}"
         )
-    bot.reply_to(message, "\n\n".join(lines), parse_mode="Markdown")
+    safe_reply(message, "\n\n".join(lines))
 
 
 @bot.message_handler(commands=["tags"])
@@ -158,134 +175,4 @@ def handle_tags(message):
     subjects = sorted({str(i.get("subject", "General")) for i in items})
     tags = sorted({str(t) for i in items for t in i.get("tags", [])})
     msg = (
-        f"📂 **المواد:** {', '.join(subjects)}\n\n"
-        f"🏷️ **الوسوم:** {', '.join('#' + t for t in tags)}"
-    )
-    bot.reply_to(message, msg, parse_mode="Markdown")
-
-
-@bot.message_handler(commands=["find"])
-def handle_find(message):
-    parts = message.text.split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
-        bot.reply_to(message, "اكتب كلمة البحث بعد الأمر، مثلاً: `/find anatomy` أو `/find pdf`", parse_mode="Markdown")
-        return
-
-    query = parts[1].strip()
-    results = search_archive(message.chat.id, query)
-    if not results:
-        bot.reply_to(message, f"لم أجد نتائج مطابقة لـ: `{query}`", parse_mode="Markdown")
-        return
-
-    for item in results[-5:]:
-        tags_str = ", ".join(f"#{t}" for t in item.get("tags", []))
-        info = (
-            f"📌 *[{item['id']}]* {item.get('title')}\n"
-            f"📚 المادة: {item.get('subject')} | {tags_str}\n"
-            f"📝 {item.get('summary', '')}"
-        )
-        if item.get("file_id") and item.get("kind") == "document":
-            bot.send_document(message.chat.id, item["file_id"], caption=info, parse_mode="Markdown")
-        elif item.get("file_id") and item.get("kind") == "photo":
-            bot.send_photo(message.chat.id, item["file_id"], caption=info, parse_mode="Markdown")
-        else:
-            extra = f"\n🔗 {item['raw_text']}" if item.get("kind") == "link" else ""
-            bot.send_message(message.chat.id, info + extra, parse_mode="Markdown")
-
-
-@bot.message_handler(content_types=["document"])
-def handle_document(message):
-    doc = message.document
-    file_name = doc.file_name or "document"
-    caption = message.caption or ""
-    analysis = analyze_study_item(
-        content_text=f"File: {file_name}\nCaption: {caption}",
-        item_type="Document",
-        file_name=file_name,
-    )
-    item_id = add_item_to_archive(
-        message.chat.id,
-        {
-            "kind": "document",
-            "file_id": doc.file_id,
-            "file_name": file_name,
-            "raw_text": caption,
-            **analysis,
-        },
-    )
-    tags_str = ", ".join(f"#{t}" for t in analysis["tags"])
-    bot.reply_to(
-        message,
-        f"✅ تم حفظ الملف برقم *[{item_id}]*\n"
-        f"📌 العنوان: {analysis['title']}\n"
-        f"📚 المادة: {analysis['subject']}\n"
-        f"🏷️ الوسوم: {tags_str}",
-        parse_mode="Markdown",
-    )
-
-
-@bot.message_handler(content_types=["photo"])
-def handle_photo(message):
-    photo = message.photo[-1]
-    caption = message.caption or ""
-    analysis = analyze_study_item(
-        content_text=f"Image study note\nCaption: {caption}",
-        item_type="Photo",
-        file_name="image.jpg",
-    )
-    item_id = add_item_to_archive(
-        message.chat.id,
-        {
-            "kind": "photo",
-            "file_id": photo.file_id,
-            "file_name": "image.jpg",
-            "raw_text": caption,
-            **analysis,
-        },
-    )
-    tags_str = ", ".join(f"#{t}" for t in analysis["tags"])
-    bot.reply_to(
-        message,
-        f"✅ تم حفظ الصورة برقم *[{item_id}]*\n"
-        f"📌 العنوان: {analysis['title']}\n"
-        f"📚 المادة: {analysis['subject']}\n"
-        f"🏷️ الوسوم: {tags_str}",
-        parse_mode="Markdown",
-    )
-
-
-@bot.message_handler(content_types=["text"])
-def handle_text(message):
-    text = (message.text or "").strip()
-    if not text:
-        return
-
-    if text.startswith("/"):
-        return
-
-    is_link = bool(re.search(r"https?://\S+", text))
-    item_type = "Link" if is_link and len(text.split()) <= 3 else "Text Note"
-
-    analysis = analyze_study_item(content_text=text, item_type=item_type)
-    item_id = add_item_to_archive(
-        message.chat.id,
-        {
-            "kind": "link" if is_link else "text",
-            "raw_text": text,
-            **analysis,
-        },
-    )
-    tags_str = ", ".join(f"#{t}" for t in analysis["tags"])
-    bot.reply_to(
-        message,
-        f"✅ تم الحفظ برقم *[{item_id}]*\n"
-        f"📌 العنوان: {analysis['title']}\n"
-        f"📚 المادة: {analysis['subject']}\n"
-        f"🏷️ الوسوم: {tags_str}",
-        parse_mode="Markdown",
-    )
-
-
-if __name__ == "__main__":
-    print("Study Archive Bot is running...")
-    bot.infinity_polling(skip_pending=True)
+        f"📂 *المواد:* {', '.join(subjects)}\n\n"
